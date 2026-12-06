@@ -2,6 +2,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   mkdtempSync,
   rmSync,
@@ -59,37 +60,40 @@ let passthroughCount = 0;
 // Collected across all image sets, then used once at the end to remove orphans.
 const globalExpected = new Set();
 
+/** All real image files directly inside dir (no recursion). */
+function listImageFiles(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((f) => f.isFile() && !isJunk(f.name))
+    .map((f) => path.join(dir, f.name));
+}
+
 /**
- * Compress/convert every image under imagesSrc into imagesDest.
- * Projects map to public/project-images/<ProjectDir>/images; the blog's
- * shared images folder maps to public/project-images/images (blog articles
- * resolve with an empty relative dir, see getRelativeProjectDir).
+ * Compress/convert the given source files into imagesDest.
+ * The destination is public/project-images/<ArticleDir>/images, so page URLs
+ * stay stable; each source is keyed by its file name.
  *
  * Incremental: an output that already exists and is newer than its source is
  * left untouched, so a dev restart with no new images finishes in milliseconds.
  * Only missing or stale variants are re-encoded, in parallel.
  */
-async function processImageSet(imagesSrc, imagesDest, label) {
-  if (!existsSync(imagesSrc)) return;
+async function processImageFiles(filePaths, imagesDest, label) {
+  if (filePaths.length === 0) return;
 
   mkdirSync(imagesDest, { recursive: true });
-
-  const files = readdirSync(imagesSrc, { withFileTypes: true }).filter(
-    (f) => f.isFile() && !isJunk(f.name)
-  );
 
   const jobs = []; // { srcPath, destPath, width }
   const tempDirs = [];
 
-  for (const file of files) {
-    const ext = path.extname(file.name).toLowerCase();
-    const srcPath = path.join(imagesSrc, file.name);
+  for (const srcPath of filePaths) {
+    const name = path.basename(srcPath);
+    const ext = path.extname(name).toLowerCase();
     const srcStat = statSync(srcPath);
 
     // 0 字节空文件（如 Obsidian 粘贴失败的占位）不是有效媒体：
     // sharp 读不了、复制也白费，跳过以免中断整个同步。
     if (srcStat.size === 0) {
-      console.warn(`[sync-project-images] skipping empty file ${file.name}`);
+      console.warn(`[sync-project-images] skipping empty file ${name}`);
       continue;
     }
     const srcMtime = srcStat.mtimeMs;
@@ -97,7 +101,7 @@ async function processImageSet(imagesSrc, imagesDest, label) {
     if (!COMPRESSIBLE_EXTENSIONS.has(ext)) {
       // GIF (would lose animation on re-encode), SVG (already tiny), and
       // anything else unrecognized: copy through untouched.
-      const destPath = path.join(imagesDest, file.name);
+      const destPath = path.join(imagesDest, name);
       globalExpected.add(path.relative(publicRoot, destPath));
       if (existsSync(destPath) && statSync(destPath).mtimeMs >= srcMtime) {
         passthroughCount++; // already up to date
@@ -110,7 +114,7 @@ async function processImageSet(imagesSrc, imagesDest, label) {
           // One locked passthrough asset must not prevent every later article
           // (and its gallery images) from being synchronized.
           console.warn(
-            `[sync-project-images] could not update passthrough ${file.name}; keeping the existing output and continuing:`,
+            `[sync-project-images] could not update passthrough ${name}; keeping the existing output and continuing:`,
             err.message
           );
         }
@@ -119,7 +123,7 @@ async function processImageSet(imagesSrc, imagesDest, label) {
     }
 
     sourceImageCount++;
-    const base = file.name.slice(0, -ext.length);
+    const base = name.slice(0, -ext.length);
     let processPath = srcPath;
 
     // Safari can display HEIC, but Chrome and most deployed browsers cannot.
@@ -127,7 +131,7 @@ async function processImageSet(imagesSrc, imagesDest, label) {
     // responsive WebP variants as it does for PNG/JPEG sources.
     if (ext === '.heic' || ext === '.heif') {
       if (process.platform !== 'darwin') {
-        console.warn(`[sync-project-images] HEIC requires macOS sips: ${file.name}`);
+        console.warn(`[sync-project-images] HEIC requires macOS sips: ${name}`);
         continue;
       }
       const tempDir = mkdtempSync(path.join(os.tmpdir(), 'openlink-heic-'));
@@ -141,7 +145,7 @@ async function processImageSet(imagesSrc, imagesDest, label) {
           '--out', processPath,
         ], { stdio: 'ignore' });
       } catch (err) {
-        console.warn(`[sync-project-images] failed to decode ${file.name}: ${err.message}`);
+        console.warn(`[sync-project-images] failed to decode ${name}: ${err.message}`);
         continue;
       }
     }
@@ -152,16 +156,16 @@ async function processImageSet(imagesSrc, imagesDest, label) {
       originalWidth = metadata.width || RESPONSIVE_WIDTHS[RESPONSIVE_WIDTHS.length - 1];
     } catch (err) {
       console.error(
-        `[sync-project-images] failed to read ${file.name}, copying original instead:`,
+        `[sync-project-images] failed to read ${name}, copying original instead:`,
         err.message
       );
-      const destPath = path.join(imagesDest, file.name);
+      const destPath = path.join(imagesDest, name);
       globalExpected.add(path.relative(publicRoot, destPath));
       try {
         cpSync(srcPath, destPath);
         passthroughCount++;
       } catch (cpErr) {
-        console.error(`[sync-project-images] also failed to copy ${file.name}:`, cpErr.message);
+        console.error(`[sync-project-images] also failed to copy ${name}:`, cpErr.message);
       }
       continue;
     }
@@ -258,17 +262,92 @@ function publicArticleDir(notePath) {
   return parts.length > 0 ? parts.join(path.sep) : path.basename(notePath, path.extname(notePath));
 }
 
+/**
+ * 收集一篇文章需要同步的源图，按文件名去重（发布目录里同名文件本就会互相覆盖，
+ * 所以"一个文件名只取一处来源"是安全且必要的）。
+ *
+ * 来源有两类：
+ * 1. 正文 / gallery 代码块 / frontmatter 里出现的相对引用，按 Markdown 所在目录
+ *    解析成真实文件。这样 `../attachment/xxx.png`（散落在 attachment 根目录）
+ *    也能被正确同步 —— 以前只扫 attachment/<文章名>/，导致这类图 404。
+ * 2. attachment/<文章名>/ 目录下的全部文件，兼容"素材已放入但正文尚未引用"的情况。
+ */
+function collectSourceImages(notePath) {
+  const noteDir = path.dirname(notePath);
+  const seen = new Map(); // 文件名 -> 绝对路径
+
+  const add = (absPath) => {
+    if (!absPath) return;
+    try {
+      if (!existsSync(absPath)) return;
+      const st = statSync(absPath);
+      if (!st.isFile() || st.size === 0) return;
+    } catch {
+      return;
+    }
+    const name = path.basename(absPath);
+    if (isJunk(name)) return;
+    if (!seen.has(name)) seen.set(name, absPath);
+  };
+
+  const resolveRef = (raw) => {
+    let ref = String(raw || '').trim().replace(/^<(.*)>$/, '$1');
+    if (!ref || /^(?:https?:|data:|mailto:|#|\/\/)/i.test(ref)) return;
+    ref = ref.split(/[?#]/)[0];
+    try {
+      ref = decodeURIComponent(ref);
+    } catch {
+      // 保留原样：非法转义序列不是我们能修的
+    }
+    const abs = path.resolve(noteDir, ref);
+    // 只接受仓库内的文件，避免 ../ 越界读到项目外
+    const rootAbs = path.resolve(contentRoot);
+    if (!path.resolve(abs).startsWith(rootAbs + path.sep)) return;
+    add(abs);
+  };
+
+  const text = readFileSync(notePath, 'utf8');
+
+  // Markdown 正文与 frontmatter（coverImage 等）里的 ![](path) 引用
+  for (const m of text.matchAll(/!\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g)) {
+    resolveRef(m[1]);
+  }
+  // Obsidian wiki 语法 ![[path]] / ![[path|别名]]
+  for (const m of text.matchAll(/!\[\[([^|\]]+)(?:\|[^\]]*)?\]\]/g)) {
+    resolveRef(m[1]);
+  }
+  // gallery 代码块里可以只写裸路径
+  for (const block of text.matchAll(/```gallery[^\n]*\n([\s\S]*?)```/g)) {
+    for (const line of block[1].split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || /^["']/.test(trimmed)) continue;
+      if (/\.(?:jpe?g|png|webp|avif|heic|heif|tiff?|gif|svg|mp4|webm|mov|m4v|ogv)(?:[?#].*)?$/i.test(trimmed)) {
+        resolveRef(trimmed);
+      }
+    }
+  }
+
+  // 兜底：文章自己的附件目录
+  for (const filePath of listImageFiles(path.join(attachmentRoot, path.basename(notePath, '.md')))) {
+    const name = path.basename(filePath);
+    if (!seen.has(name)) seen.set(name, filePath);
+  }
+
+  return [...seen.values()];
+}
+
 if (!existsSync(publicRoot)) {
   mkdirSync(publicRoot, { recursive: true });
 }
 
-// All article media is sourced from content/attachment/<Markdown file name>/.
-// Keep public destinations stable so existing page URLs and PhotoSwipe work.
+// 每篇文章的图片 = 正文实际引用的文件 + attachment/<文章名>/ 下的文件，
+// 统一以文件名为键同步到 public/project-images/<文章目录>/images/。
+// 这样不论图片被 Obsidian 放在文章附件夹还是 attachment 根目录，都不会 404。
 for (const notePath of [...markdownFiles(projectsRoot), ...markdownFiles(blogRoot)]) {
-  const attachmentDir = path.join(attachmentRoot, path.basename(notePath, '.md'));
   const articleDir = publicArticleDir(notePath);
   if (!articleDir || articleDir.startsWith('..')) continue;
-  await processImageSet(attachmentDir, path.join(publicRoot, articleDir, 'images'), `attachment/${path.basename(attachmentDir)}`);
+  const sources = collectSourceImages(notePath);
+  await processImageFiles(sources, path.join(publicRoot, articleDir, 'images'), `images for ${articleDir}`);
 }
 
 // Remove outputs whose source no longer exists (keeps the build dir tidy).

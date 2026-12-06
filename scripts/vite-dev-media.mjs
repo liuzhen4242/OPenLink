@@ -91,19 +91,35 @@ function devSourceMediaFallbackPlugin() {
             if (existsSync(attachmentDir)) sourceImages = attachmentDir;
           }
         }
-        if (!sourceImages || !existsSync(sourceImages)) return next();
+
+        // 搜索顺序：文章自己的附件夹 → attachment/ 根目录。
+        // Obsidian 有时把粘贴的图片直接落到 attachment/ 根目录（而不是文章子目录），
+        // 这类文件同样要能在 dev 下取到，否则页面表现为"图片更新了但仍 404"。
+        const searchDirs = [];
+        if (sourceImages && existsSync(sourceImages)) searchDirs.push(sourceImages);
+        searchDirs.push(ATTACHMENT_ROOT);
 
         // Strip a "-480w.webp"-style responsive suffix so a variant request
         // can match the original source file (base name, any extension).
         const requestedBase = requested.replace(/-\d+w\.webp$/i, '').replace(/\.[^.]+$/, '');
-        const match = readdirSync(sourceImages).find((name) => {
-          if (name.startsWith('.')) return false;
-          const nameBase = normalize(name).replace(/\.[^.]+$/, '');
-          return normalize(name) === requested || nameBase === requestedBase;
-        });
-        if (!match) return next();
-
-        const filePath = path.resolve(sourceImages, match);
+        let match = null;
+        let filePath = null;
+        for (const dir of searchDirs) {
+          if (!existsSync(dir)) continue;
+          const names = readdirSync(dir, { withFileTypes: true })
+            .filter((entry) => entry.isFile() && !entry.name.startsWith('.'))
+            .map((entry) => entry.name);
+          const found = names.find((name) => {
+            const nameBase = normalize(name).replace(/\.[^.]+$/, '');
+            return normalize(name) === requested || nameBase === requestedBase;
+          });
+          if (found) {
+            match = found;
+            filePath = path.resolve(dir, found);
+            break;
+          }
+        }
+        if (!match || !filePath) return next();
         if (!filePath.startsWith(path.resolve(CONTENT_ROOT) + path.sep)) return next();
 
         const ext = path.extname(match).toLowerCase();
