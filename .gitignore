@@ -58,3 +58,6 @@ src/content/.obsidian/plugins/nutstore-sync/
 
 # 本地导出产物（不入库）
 exports/
+
+# 本地排版导出的 HTML（不入库）
+src/content/_export/
