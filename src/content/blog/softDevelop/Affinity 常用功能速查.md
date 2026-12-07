@@ -9,7 +9,7 @@ category:
   - soft
   - affinity
 status: public
-update: 2026-12-06
+update: 2026-12-07
 ---
 
 # Affinity 常用功能速查
@@ -74,6 +74,18 @@ update: 2026-12-06
 | 参考线 Guides | Ctrl + ; | Cmd + ; |
 
 - 菜单：View → Show Margins / Show Grid / Show Baseline Grid
+
+## 文件兼容类
+
+### 能否打开 CorelDRAW（.cdr）
+
+- Affinity 全系（Designer / Photo / Publisher）**原生不支持 .cdr**，不能直接导入。
+- 官方可导入的矢量/文件格式：PDF、AI（含 PDF 流）、EPS、SVG、FreeHand(9–11)、DWG/DXF、PSD/PSB 等，列表里没有 CDR。
+- 中转办法（按推荐顺序）：
+  1. 让对方用 CorelDRAW 另存为 **PDF**（最稳，矢量路径基本保留），再拖进 Affinity Designer；
+  2. 其次另存为 SVG 或 AI，复杂渐变/轮廓/特效可能有偏差；
+  3. 在线 CDR→PDF/SVG 转换只适合简单稿，复杂标识易丢字体、走样，需逐项核对；Inkscape 对 CDR 仅部分支持，不可靠。
+- 对接建议：跟做图方要源文件时直接要 **PDF/X 或 AI 矢量稿**，不要只收 CDR；CDR 是封闭格式，除 CorelDRAW 外基本打不开。
 
 ## 布局类
 
