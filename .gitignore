@@ -61,3 +61,6 @@ exports/
 
 # 本地排版导出的 HTML（不入库）
 src/content/_export/
+
+# 本地编辑备份（不入库）
+.backup/
