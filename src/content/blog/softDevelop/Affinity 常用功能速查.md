@@ -9,7 +9,7 @@ category:
   - soft
   - affinity
 status: public
-update: 2026-12-07
+update: 2026-12-15
 ---
 
 # Affinity 常用功能速查
