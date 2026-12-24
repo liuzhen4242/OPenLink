@@ -2,7 +2,7 @@
 title: 大江东唐焱厂房立面设计（ArchDaily 版）
 titleEn: Dajiangdong Tangyan Factory Facade Design (ArchDaily Draft)
 date: 2026-12-17
-update: 2026-12-23
+update: 2026-12-24
 description: 面向 ArchDaily / 有方的项目投稿稿：杭州焱唐碲化镉薄膜生产基地 BIPV 立面设计
 author:
   - zhenliu
